@@ -1,6 +1,8 @@
 path: dataset
+
 train: images/train
 val: images/val
+
 names:
-0: multimeter
-1: display
+ 0: multimeter
+ 1: display
