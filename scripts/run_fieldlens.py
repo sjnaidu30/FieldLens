@@ -13,6 +13,9 @@ from src.fieldlens.recognition.classifier import (
     SEGMENTS,
     classify_digit,
 )
+from src.fieldlens.recognition.segmentation import (
+    segment_digits as segment_digit_candidates,
+)
 
 # ==================================================
 # CONFIGURATION
@@ -70,62 +73,7 @@ def preprocess_display(crop):
 # STAGE 2: DIGIT SEGMENTATION
 # ==================================================
 def segment_digits(binary_image):
-   height, width = binary_image.shape
-   y1 = 0;
-   y2 = int(height * 0.94)
-   roi = binary_image[y1:y2, :]
-   binary = roi < 128
-   projection = np.sum(binary, axis=0)
-   threshold = 20
-   active_columns = projection > threshold
-   indices = np.where(active_columns)[0]
-   if len(indices) == 0:
-       return [], roi, [], y1
-   # Find continuous groups.
-   groups = []
-   start = previous = indices[0]
-   for x in indices[1:]:
-       if x - previous > 3:
-           groups.append((start, previous + 1))
-           start = x
-       previous = x
-   groups.append((start, previous + 1))
-   # Merge nearby groups.
-   merged = []
-   for x1, x2 in groups:
-       if merged and x1 - merged[-1][1] <= 3:
-           merged[-1] = (
-               merged[-1][0],
-               x2
-           )
-       else:
-           merged.append((x1, x2))
-   # Filter narrow regions and noise.
-   digits = []
-   digit_bounds = []
-   for x1, x2 in merged:
-       if x2 - x1 < 8:
-           continue
-       digit_crop = roi[:, x1:x2]
-       _, digit_binary = cv2.threshold(
-           digit_crop,
-           0,
-           255,
-           cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU
-       )
-       density = (
-           np.count_nonzero(digit_binary)
-           / digit_binary.size
-       )
-       if density < 0.15:
-           print(
-               f"[FieldLens] Rejected noise region: "
-               f"density={density:.3f}"
-           )
-           continue
-       digits.append(digit_crop)
-       digit_bounds.append((x1, x2))
-   return digits, roi, digit_bounds, y1
+   return segment_digit_candidates(binary_image)
 
 # ==================================================
 # STAGE 3: SEVEN-SEGMENT DECODING
