@@ -29,6 +29,10 @@ def failure_stage(row: pd.Series) -> str:
     return "correct"
 
 
+def exact_match_rate(df: pd.DataFrame) -> float:
+    return df["prediction"].eq(df["actual_reading"]).mean() * 100
+
+
 def main() -> None:
     if not PREDICTIONS_CSV.exists():
         raise FileNotFoundError(
@@ -78,8 +82,7 @@ def main() -> None:
     print("Failure stages:")
     print(df["failure_stage"].value_counts())
 
-    exact_match = df["failure_stage"].eq("correct").mean() * 100
-    print(f"Exact match: {exact_match:.2f}%")
+    print(f"Exact match: {exact_match_rate(df):.2f}%")
 
 
 if __name__ == "__main__":

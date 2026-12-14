@@ -13,15 +13,10 @@ from run_fieldlens import (
     MODEL_PATH,
 
     CLASS_NAMES,
-
     preprocess_display,
-
     segment_digits,
-
-    decode_digit,
-
+    decode_digit_regions,
     detect_decimal_point,
-
     insert_decimal_point,
 
 )
@@ -137,23 +132,18 @@ for image_path in image_paths:
 
     )
 
-    decoded = [
+    reading, recognized_bounds = decode_digit_regions(
+        digits,
+        bounds,
+    )
 
-        decode_digit(digit_image)[0]
-
-        for digit_image in digits
-
-    ]
-
-    reading = "".join(decoded)
-
-    if digits and "?" not in reading:
+    if reading and "?" not in reading:
 
         reading = insert_decimal_point(
 
             reading,
 
-            bounds,
+            recognized_bounds,
 
             decimal_candidates,
 
@@ -167,7 +157,7 @@ for image_path in image_paths:
 
         "OCR_RESULT"
 
-        if digits and "?" not in reading
+        if reading and "?" not in reading
 
         else "OCR_FAILED"
 
