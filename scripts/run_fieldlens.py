@@ -146,10 +146,6 @@ DIGIT_MAP = {
 
 def decode_digit(image, threshold=0.25):
    height, width = image.shape
-   aspect_ratio = width / height
-   # Prototype heuristic for narrow digit 1.
-   if aspect_ratio < 0.35:
-       return "1", {}
    _, binary = cv2.threshold(
        image,
        0,
@@ -180,7 +176,46 @@ def decode_digit(image, threshold=0.25):
 
    # Print diagnostics once, after all segments are measured.
    pattern = frozenset(active_segments)
-   digit = DIGIT_MAP.get(pattern, "?")
+   digit = DIGIT_MAP.get(pattern)
+   if digit is None:
+       # A narrow, vertical-only candidate is a 1 only when its right
+       # and lower-right evidence is strong and the remaining regions
+       # are weak. This is evidence-based, not an aspect-ratio-only rule.
+       aspect_ratio = width / height
+       vertical_right = (
+           scores["b"] >= 0.35
+           and scores["c"] >= 0.35
+       )
+       weak_horizontal = (
+           scores["a"] < 0.25
+           and scores["f"] < 0.25
+       )
+       if aspect_ratio < 0.35 and vertical_right and weak_horizontal:
+           digit = "1"
+
+   if digit is None:
+       # A wide crop with strong top/bottom and weak side evidence can
+       # still represent a 0 when fixed zones are distorted. Require
+       # all of these observations together instead of using width alone.
+       aspect_ratio = width / height
+       strong_top_bottom = (
+           scores["a"] >= 0.25
+           and scores["d"] >= 0.25
+       )
+       weak_sides = (
+           scores["c"] < 0.25
+           and scores["e"] < 0.25
+           and scores["f"] < 0.25
+       )
+       if (
+           aspect_ratio >= 0.50
+           and strong_top_bottom
+           and weak_sides
+       ):
+           digit = "0"
+
+   if digit is None:
+       digit = "?"
    print("Segment occupancy:")
    for name, score in scores.items():
        status = (
@@ -489,6 +524,15 @@ def main():
                    digit, scores = decode_digit(
                        digit_image
                    )
+                   if digit == "?":
+                       digit_height, digit_width = digit_image.shape
+                       aspect_ratio = digit_width / digit_height
+                       if aspect_ratio < 0.35:
+                           print(
+                               "[FieldLens] Rejected unknown "
+                               "narrow segment fragment."
+                           )
+                           continue
                    decoded.append(digit)
                reading = "".join(decoded)
                if "?" not in reading:
