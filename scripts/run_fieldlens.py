@@ -101,6 +101,35 @@ def decode_digit(image, threshold=0.25):
    print("Decoded digit:", digit)
    return digit, scores
 
+
+def decode_digit_regions(
+   digits: list[np.ndarray],
+   digit_bounds: list[tuple[int, int]],
+) -> tuple[str, list[tuple[int, int]]]:
+   if len(digits) != len(digit_bounds):
+       raise ValueError("Each digit image must have one matching bound")
+
+   decoded = []
+   recognized_bounds = []
+   for digit_index, (digit_image, bounds) in enumerate(
+      zip(digits, digit_bounds),
+      start=1,
+   ):
+      print(f"\n[FieldLens] Digit {digit_index}")
+      digit, _ = decode_digit(digit_image)
+      if digit == "?":
+         digit_height, digit_width = digit_image.shape
+         if digit_width / digit_height < 0.35:
+            print(
+               "[FieldLens] Rejected unknown "
+               "narrow segment fragment."
+            )
+            continue
+      decoded.append(digit)
+      recognized_bounds.append(bounds)
+
+   return "".join(decoded), recognized_bounds
+
 # ==================================================
 # STAGE 4: DECIMAL POINT DETECTION
 # ==================================================
@@ -383,39 +412,23 @@ def main():
                "[FieldLens] Decoding digits..."
            )
            if digits:
-               decoded = []
-               for digit_index, digit_image in enumerate(
+               decoded_reading, recognized_bounds = decode_digit_regions(
                    digits,
-                   start=1
-               ):
-                   print(
-                       f"\n[FieldLens] Digit {digit_index}"
-                   )
-                   digit, scores = decode_digit(
-                       digit_image
-                   )
-                   if digit == "?":
-                       digit_height, digit_width = digit_image.shape
-                       aspect_ratio = digit_width / digit_height
-                       if aspect_ratio < 0.35:
-                           print(
-                               "[FieldLens] Rejected unknown "
-                               "narrow segment fragment."
-                           )
-                           continue
-                   decoded.append(digit)
-               reading = "".join(decoded)
-               if "?" not in reading:
-                   reading = insert_decimal_point(
-                       reading,
-                       digit_bounds,
-                       decimal_candidates,
-                       roi.shape[0],
-                       roi_y_offset
-                   )
-                   recognition_status = "SUCCESS"
-               else:
-                   recognition_status = "PARTIAL"
+                   digit_bounds,
+               )
+               if decoded_reading:
+                   reading = decoded_reading
+                   if "?" not in reading:
+                       reading = insert_decimal_point(
+                           reading,
+                           recognized_bounds,
+                           decimal_candidates,
+                           roi.shape[0],
+                           roi_y_offset
+                       )
+                       recognition_status = "SUCCESS"
+                   else:
+                       recognition_status = "PARTIAL"
    else:
        print(
            "\n[FieldLens] No display detected."

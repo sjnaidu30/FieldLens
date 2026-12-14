@@ -2,6 +2,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -80,6 +81,60 @@ class DigitDecoderTests(unittest.TestCase):
     def test_empty_digit_input_returns_value_error(self) -> None:
         with self.assertRaises(ValueError):
             run_fieldlens.decode_digit(np.empty((0, 0), dtype=np.uint8))
+
+    def test_rejected_region_does_not_shift_decimal_bounds(self) -> None:
+        digits = [
+            np.zeros((20, 4), dtype=np.uint8),
+            np.zeros((20, 20), dtype=np.uint8),
+            np.zeros((20, 20), dtype=np.uint8),
+        ]
+        bounds = [(0, 5), (10, 30), (40, 60)]
+        decimal_candidates = [
+            {"component": 1, "center_x": 27, "center_y": 80}
+        ]
+        with patch.object(
+            run_fieldlens,
+            "decode_digit",
+            side_effect=[("?", {}), ("0", {}), ("7", {})],
+        ):
+            reading, recognized_bounds = run_fieldlens.decode_digit_regions(
+                digits,
+                bounds,
+            )
+
+        result = run_fieldlens.insert_decimal_point(
+            reading,
+            recognized_bounds,
+            decimal_candidates,
+            roi_height=100,
+            roi_y_offset=0,
+        )
+
+        self.assertEqual(reading, "07")
+        self.assertEqual(recognized_bounds, [(10, 30), (40, 60)])
+        self.assertEqual(result, "0.7")
+
+    def test_mismatched_digit_bounds_raise_value_error(self) -> None:
+        with self.assertRaises(ValueError):
+            run_fieldlens.decode_digit_regions(
+                [np.zeros((20, 20), dtype=np.uint8)],
+                [],
+            )
+
+    def test_only_rejected_regions_produce_no_reading_or_bounds(self) -> None:
+        digit = np.zeros((20, 4), dtype=np.uint8)
+        with patch.object(
+            run_fieldlens,
+            "decode_digit",
+            return_value=("?", {}),
+        ):
+            reading, recognized_bounds = run_fieldlens.decode_digit_regions(
+                [digit],
+                [(0, 5)],
+            )
+
+        self.assertEqual(reading, "")
+        self.assertEqual(recognized_bounds, [])
 
 
 if __name__ == "__main__":
