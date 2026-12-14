@@ -145,6 +145,13 @@ DIGIT_MAP = {
 }
 
 def decode_digit(image, threshold=0.25):
+   if (
+       image is None
+       or not hasattr(image, "shape")
+       or len(image.shape) != 2
+       or 0 in image.shape
+   ):
+       raise ValueError("Digit image must be a non-empty 2D array")
    height, width = image.shape
    _, binary = cv2.threshold(
        image,
