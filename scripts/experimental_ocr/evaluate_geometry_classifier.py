@@ -32,6 +32,10 @@ from scripts.experimental_ocr.geometry_classifier import (  # noqa: E402
     classify_candidates,
     reconcile_boundary_decision,
 )
+from scripts.experimental_ocr.grayscale_classifier import (  # noqa: E402
+    classify_candidate_with_grayscale,
+    original_grayscale_display_roi,
+)
 
 EXPERIMENTAL_DIR = Path(__file__).resolve().parent
 COMPARISON_PATH = ROOT / "results" / "benchmark_validation_2026-12-13" / "benchmark_comparison.csv"
@@ -87,7 +91,10 @@ def _load_primary_rows() -> list[dict[str, str]]:
 def _classify_with_both(
     model: YOLO,
     row: dict[str, str],
+    classifier_variant: str = "geometry",
 ) -> dict[str, Any]:
+    if classifier_variant not in {"geometry", "grayscale"}:
+        raise ValueError(f"Unknown classifier variant: {classifier_variant}")
     image_path = IMAGE_DIR / row["image"]
     image = cv2.imread(str(image_path))
     if image is None:
@@ -137,6 +144,30 @@ def _classify_with_both(
 
     masks = [(digit < 128).astype("uint8") * 255 for digit in digits]
     classifications = classify_candidates(masks)
+    if classifier_variant == "grayscale":
+        grayscale_roi = original_grayscale_display_roi(crop)
+        grayscale_candidates = [
+            grayscale_roi[
+                roi_y_offset:roi_y_offset + roi.shape[0],
+                start:end,
+            ]
+            for start, end in bounds
+        ]
+        if len(grayscale_candidates) != len(masks) or any(
+            grayscale.shape != mask.shape
+            for grayscale, mask in zip(grayscale_candidates, masks)
+        ):
+            raise RuntimeError(
+                f"Grayscale candidates did not align with segmentation for {row['image']}."
+            )
+        classifications = [
+            classify_candidate_with_grayscale(mask, grayscale, geometry)
+            for mask, grayscale, geometry in zip(
+                masks,
+                grayscale_candidates,
+                classifications,
+            )
+        ]
     production_digit_evidence = [classify_digit(digit) for digit in digits]
     candidate_edges = [
         x1 <= 0 or x2 >= roi.shape[1]
@@ -229,6 +260,7 @@ def _failure_stage(
 def _write_summary(
     path: Path,
     rows: list[dict[str, str]],
+    classifier_variant: str = "geometry",
 ) -> None:
     baseline_exact = sum(row["saved_baseline_exact"] == "YES" for row in rows)
     production_exact = sum(row["production_exact"] == "YES" for row in rows)
@@ -265,7 +297,7 @@ def _write_summary(
     path.write_text(
         "\n".join(
             [
-                "# Geometry classifier evaluation",
+                f"# {classifier_variant.title()} classifier evaluation",
                 "",
                 "The frozen manual readings are provisional labels; this report does not treat them as independently verified ground truth.",
                 "",
@@ -291,8 +323,13 @@ def _write_summary(
     )
 
 
-def evaluate(output_dir: Path) -> Path:
+def evaluate(
+    output_dir: Path,
+    classifier_variant: str = "geometry",
+) -> Path:
     """Run the frozen primary set and write a new, non-overwriting result directory."""
+    if classifier_variant not in {"geometry", "grayscale"}:
+        raise ValueError(f"Unknown classifier variant: {classifier_variant}")
     output_dir = output_dir.resolve()
     try:
         output_dir.relative_to(EXPERIMENTAL_DIR.resolve())
@@ -307,7 +344,7 @@ def evaluate(output_dir: Path) -> Path:
     model = YOLO(str(MODEL_PATH))
     output_rows: list[dict[str, str]] = []
     for row in benchmark_rows:
-        result = _classify_with_both(model, row)
+        result = _classify_with_both(model, row, classifier_variant)
         manual = row["manual_true_reading"]
         baseline_prediction = row["historical_prediction"]
         production = result["production_prediction"]
@@ -355,7 +392,11 @@ def evaluate(output_dir: Path) -> Path:
         writer = csv.DictWriter(destination, fieldnames=CSV_FIELDS)
         writer.writeheader()
         writer.writerows(output_rows)
-    _write_summary(output_dir / "evaluation_report.md", output_rows)
+    _write_summary(
+        output_dir / "evaluation_report.md",
+        output_rows,
+        classifier_variant,
+    )
     (output_dir / "input_hashes.json").write_text(
         json.dumps(
             {
@@ -383,8 +424,14 @@ def main() -> None:
         required=True,
         help="New output directory under scripts/experimental_ocr/.",
     )
+    parser.add_argument(
+        "--classifier",
+        choices=("geometry", "grayscale"),
+        default="geometry",
+        help="Experimental classifier variant to evaluate.",
+    )
     args = parser.parse_args()
-    print(evaluate(args.output_dir))
+    print(evaluate(args.output_dir, args.classifier))
 
 
 if __name__ == "__main__":

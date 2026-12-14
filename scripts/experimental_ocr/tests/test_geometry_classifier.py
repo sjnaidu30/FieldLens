@@ -218,6 +218,91 @@ class BenchmarkDisagreementRegressionTests(unittest.TestCase):
                     row["experimental_prediction"],
                 )
 
+    def test_grayscale_variant_corrects_the_003_candidate(self) -> None:
+        import json
+
+        from scripts.experimental_ocr.evaluate_geometry_classifier import (
+            _classify_with_both,
+        )
+
+        result = _classify_with_both(
+            self.model,
+            {"image": "IMG-20260705-WA0052.jpg"},
+            classifier_variant="grayscale",
+        )
+
+        self.assertEqual(result["experimental_prediction"], "003")
+        diagnostics = json.loads(result["candidate_diagnostics"])
+        self.assertEqual(diagnostics[2]["decision_source"], "grayscale_segment_evidence")
+        self.assertGreater(diagnostics[2]["segment_evidence"]["g"], 0.5)
+
+    def test_grayscale_variant_preserves_zero_eight_failures(self) -> None:
+        import csv
+
+        from scripts.experimental_ocr.evaluate_geometry_classifier import (
+            _classify_with_both,
+        )
+
+        checkpoint_path = (
+            Path(__file__).resolve().parents[1]
+            / "evaluation_outputs"
+            / "geometry_boundary_fix_run_1"
+            / "per_image_comparison.csv"
+        )
+        with checkpoint_path.open(newline="", encoding="utf-8-sig") as source:
+            checkpoint_rows = {
+                row["image"]: row
+                for row in csv.DictReader(source)
+            }
+
+        for image in (
+            "03_07_2026_04_09_40_PM.jpg",
+            "NE-B-55547.jpg",
+            "NE-B3.jpg",
+        ):
+            with self.subTest(image=image):
+                result = _classify_with_both(
+                    self.model,
+                    {"image": image},
+                    classifier_variant="grayscale",
+                )
+                self.assertEqual(
+                    result["experimental_prediction"],
+                    checkpoint_rows[image]["experimental_prediction"],
+                )
+
+    def test_grayscale_variant_preserves_all_seven_checkpoint_readings(self) -> None:
+        import csv
+
+        from scripts.experimental_ocr.evaluate_geometry_classifier import (
+            _classify_with_both,
+        )
+
+        checkpoint_path = (
+            Path(__file__).resolve().parents[1]
+            / "evaluation_outputs"
+            / "geometry_boundary_fix_run_1"
+            / "per_image_comparison.csv"
+        )
+        with checkpoint_path.open(newline="", encoding="utf-8-sig") as source:
+            checkpoint_rows = [
+                row for row in csv.DictReader(source)
+                if row["experimental_exact"] == "YES"
+            ]
+        self.assertEqual(len(checkpoint_rows), 7)
+
+        for row in checkpoint_rows:
+            with self.subTest(image=row["image"]):
+                result = _classify_with_both(
+                    self.model,
+                    {"image": row["image"]},
+                    classifier_variant="grayscale",
+                )
+                self.assertEqual(
+                    result["experimental_prediction"],
+                    row["experimental_prediction"],
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
