@@ -271,7 +271,30 @@ class BenchmarkDisagreementRegressionTests(unittest.TestCase):
                     checkpoint_rows[image]["experimental_prediction"],
                 )
 
-    def test_grayscale_variant_preserves_all_seven_checkpoint_readings(self) -> None:
+    def test_grayscale_variant_resolves_the_ambiguous_five_candidate(self) -> None:
+        import json
+
+        from scripts.experimental_ocr.evaluate_geometry_classifier import (
+            _classify_with_both,
+        )
+
+        result = _classify_with_both(
+            self.model,
+            {"image": "IMG-20260607-WA0047.jpg"},
+            classifier_variant="grayscale",
+        )
+
+        self.assertEqual(result["experimental_prediction"], "005")
+        diagnostics = json.loads(result["candidate_diagnostics"])
+        self.assertEqual(
+            diagnostics[2]["decision_source"],
+            "grayscale_segment_evidence",
+        )
+        self.assertEqual(diagnostics[2]["digit"], "5")
+        self.assertLess(diagnostics[2]["best_template_cost"], 0.42)
+        self.assertGreaterEqual(diagnostics[2]["template_margin"], 0.05)
+
+    def test_grayscale_variant_preserves_all_eight_checkpoint_readings(self) -> None:
         import csv
 
         from scripts.experimental_ocr.evaluate_geometry_classifier import (
@@ -281,7 +304,7 @@ class BenchmarkDisagreementRegressionTests(unittest.TestCase):
         checkpoint_path = (
             Path(__file__).resolve().parents[1]
             / "evaluation_outputs"
-            / "geometry_boundary_fix_run_1"
+            / "grayscale_aware_run_1"
             / "per_image_comparison.csv"
         )
         with checkpoint_path.open(newline="", encoding="utf-8-sig") as source:
@@ -289,7 +312,7 @@ class BenchmarkDisagreementRegressionTests(unittest.TestCase):
                 row for row in csv.DictReader(source)
                 if row["experimental_exact"] == "YES"
             ]
-        self.assertEqual(len(checkpoint_rows), 7)
+        self.assertEqual(len(checkpoint_rows), 8)
 
         for row in checkpoint_rows:
             with self.subTest(image=row["image"]):

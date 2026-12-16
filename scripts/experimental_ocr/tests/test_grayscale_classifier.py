@@ -1,5 +1,6 @@
 """Tests for grayscale-aware experimental digit classification."""
 
+from dataclasses import replace
 import unittest
 
 import cv2
@@ -118,6 +119,43 @@ class GrayscaleClassifierUnitTests(unittest.TestCase):
 
         self.assertEqual(result.digit, "1")
         self.assertIs(result, geometry)
+
+    def test_confident_grayscale_five_resolves_wide_geometry_abstention(self) -> None:
+        foreground = draw_digit("5")
+        geometry = replace(
+            classify_candidate(foreground),
+            digit=None,
+            rejection_reason="Ambiguous between digit templates.",
+        )
+
+        result = classify_candidate_with_grayscale(
+            foreground,
+            grayscale_digit(foreground),
+            geometry,
+        )
+
+        self.assertEqual(result.digit, "5")
+        self.assertEqual(result.decision_source, "grayscale_segment_evidence")
+
+    def test_ambiguous_or_non_five_evidence_preserves_geometry_abstention(self) -> None:
+        foreground = draw_digit("5")
+        geometry = replace(
+            classify_candidate(foreground),
+            digit=None,
+            rejection_reason="Ambiguous between digit templates.",
+        )
+
+        for grayscale in (
+            np.full(foreground.shape, 128, dtype=np.uint8),
+            grayscale_digit(draw_digit("3")),
+        ):
+            with self.subTest(grayscale_range=int(np.ptp(grayscale))):
+                result = classify_candidate_with_grayscale(
+                    foreground,
+                    grayscale,
+                    geometry,
+                )
+                self.assertIs(result, geometry)
 
     def test_non_vertical_one_geometry_decision_is_unchanged(self) -> None:
         foreground = draw_digit("0")

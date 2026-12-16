@@ -263,15 +263,24 @@ def classify_candidate_with_grayscale(
     grayscale: np.ndarray,
     geometry_result: GeometryClassification,
 ) -> GeometryClassification:
-    """Use grayscale templates only to check a wide candidate forced to digit one by shape."""
-    if (
-        geometry_result.digit != "1"
-        or geometry_result.activation_pattern != "geometry:vertical-one"
-        or geometry_result.aspect_ratio <= 0.30
-    ):
+    """Apply grayscale evidence to wide ones and confident five-rescue abstentions."""
+    check_wide_one = (
+        geometry_result.digit == "1"
+        and geometry_result.activation_pattern == "geometry:vertical-one"
+        and geometry_result.aspect_ratio > 0.30
+    )
+    check_abstained_five = (
+        geometry_result.digit is None
+        and geometry_result.decision_source == "geometry"
+        and geometry_result.aspect_ratio >= 0.35
+    )
+    if not (check_wide_one or check_abstained_five):
         return geometry_result
 
     gray_result = classify_grayscale_template(foreground, grayscale)
+    if check_abstained_five and gray_result.digit != "5":
+        return geometry_result
+
     return replace(
         geometry_result,
         digit=gray_result.digit,
