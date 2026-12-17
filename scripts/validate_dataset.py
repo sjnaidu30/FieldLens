@@ -1,7 +1,7 @@
 from pathlib import Path
 from PIL import Image
 import math
-PROJECT_ROOT = Path(__file__).resolve().parent
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATASET_DIR = PROJECT_ROOT / "dataset"
 SPLITS = ("train", "val")
 VALID_CLASSES = {0, 1}

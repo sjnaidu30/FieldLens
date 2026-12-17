@@ -28,3 +28,37 @@ annotation_check.jpg
 
 #ignore entire dataset
 /dataset/
+# Field-photo datasets (confidential - Nelco)
+dataset_expanded/
+dataset_staging/
+
+# Generated outputs
+results/
+
+# Images anywhere (add exceptions later if you need docs images)
+*.jpg
+*.jpeg
+*.png
+# Field-photo datasets (confidential - Nelco)
+dataset_expanded/
+dataset_staging/
+
+# Generated outputs
+results/
+
+# Images
+*.jpg
+*.jpeg
+*.png
+
+# Field-photo datasets (confidential - Nelco)
+dataset_expanded/
+dataset_staging/
+
+# Generated outputs
+results/
+
+# Images
+*.jpg
+*.jpeg
+*.png
