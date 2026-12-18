@@ -7,9 +7,6 @@ import sys
 from pathlib import Path
 
 import cv2
-import torch
-from PIL import Image
-from torchvision import transforms as T
 from ultralytics import YOLO
 
 
@@ -19,6 +16,9 @@ from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+
+from src.fieldlens.recognition.parseq import ParseqRecognizer
+
 
 MODEL_PATH = ROOT / "models" / "fieldlens" / "best.pt"
 
@@ -32,81 +32,6 @@ CLASS_NAMES = {
 }
 
 DEFAULT_CONFIDENCE = 0.25
-
-
-# ============================================================
-# PARSEQ MODEL LOADING
-# ============================================================
-
-def load_parseq():
-    """
-    Load pretrained PARSeq and prepare its image transformation.
-
-    The model is loaded once per pipeline execution.
-    """
-
-    from strhub.models.utils import load_from_checkpoint
-
-    print("[FieldLens] Loading PARSeq...")
-
-    model = load_from_checkpoint(
-        "pretrained=parseq"
-    )
-
-    model = model.eval().to("cpu")
-
-    transform = T.Compose([
-        T.Resize(
-            model.hparams.img_size,
-            interpolation=T.InterpolationMode.BICUBIC,
-        ),
-        T.ToTensor(),
-        T.Normalize(0.5, 0.5),
-    ])
-
-    print("[FieldLens] PARSeq loaded successfully.")
-
-    return model, transform
-
-
-# ============================================================
-# PARSEQ RECOGNITION
-# ============================================================
-
-def recognize_display(model, transform, crop):
-    """
-    Recognize the complete display crop using PARSeq.
-
-    No seven-segment preprocessing, digit segmentation,
-    decimal insertion, or character cleanup is performed.
-    """
-
-    rgb = cv2.cvtColor(
-        crop,
-        cv2.COLOR_BGR2RGB,
-    )
-
-    pil_image = Image.fromarray(rgb)
-
-    tensor = transform(pil_image).unsqueeze(0)
-
-    with torch.inference_mode():
-        probabilities = model(tensor).softmax(-1)
-
-        predictions, token_probabilities = (
-            model.tokenizer.decode(probabilities)
-        )
-
-    prediction = str(predictions[0])
-
-    token_confidences = (
-        token_probabilities[0]
-        .detach()
-        .cpu()
-        .tolist()
-    )
-
-    return prediction, token_confidences
 
 
 # ============================================================
@@ -441,15 +366,13 @@ def main() -> int:
 
     try:
 
-        parseq, transform = load_parseq()
+        print("[FieldLens] Loading PARSeq...")
+
+        recognizer = ParseqRecognizer()
 
         print("[FieldLens] Recognizing display...")
 
-        prediction, token_confidences = recognize_display(
-            parseq,
-            transform,
-            crop,
-        )
+        prediction, token_confidences = recognizer.predict(crop)
 
         report["prediction"] = prediction
         report["token_confidences"] = token_confidences
