@@ -32,3 +32,76 @@ verified accuracy estimate.
 Gaussian background normalization followed by local adaptive thresholding
 scored 0/40 in two identical full runs and regressed all seven checkpoint-correct
 images. It is not part of this checkpoint and must not become the default.
+
+# PARSeq Recognition Improvement — December 18, 2026
+
+## Development benchmark results
+
+The production PARSeq baseline was evaluated against the frozen extended
+FieldLens benchmark, containing 152 unique images, of which 143 have
+visible displays.
+
+| Configuration | Exact readings | Accuracy |
+|---|---:|---:|
+| Original PARSeq | 83/143 | 58.04% |
+| Global crop normalization | 90/143 | 62.94% |
+| Confidence gate — Run 02 | 93/143 | 65.03% |
+| Strict confidence gate — Run 03 | 105/143 | 73.43% |
+
+**Measured improvement:**
+- 22 additional exact readings.
+- +15.38 percentage points over the original baseline.
+- Zero regressions against the original predictions.
+- 145/145 original predictions reproduced during A/B evaluation.
+
+## Recognition strategy
+
+1. Generate the original YOLO display crop.
+2. Generate a content-aware crop with aspect-ratio-preserving normalization.
+3. Run pretrained PARSeq on both variants.
+4. Validate predictions against the numeric reading format:
+   digits 0–9 and an optional decimal point.
+5. Prefer the only valid candidate when the other is invalid.
+6. When both valid predictions differ, select using mean token confidence.
+7. Retain the original prediction on confidence ties.
+8. Abstain when neither prediction is valid.
+9. Canonicalize a decimal comma only when both variants independently
+   produce the same decimal-comma string.
+
+Leading zeros and decimal placement are preserved. Invalid characters are
+never silently stripped.
+
+## Run 03 output statistics
+
+| Metric | Result |
+|---|---:|
+| Original predictions selected | 102 |
+| Normalized predictions selected | 33 |
+| Decimal-comma canonicalizations | 2 |
+| Abstentions | 8 |
+| Valid numeric outputs | 137 |
+| No-display cases | 7 |
+| Confidence comparisons | 26 |
+| Invalid OCR_RESULT outputs | 0 |
+
+## Reproducibility
+
+Results:
+`results/parseq_zero_shot/extended_162_run02/parseq_confidence_gate_run03/`
+
+Key files:
+- `confidence_gate_predictions.csv`
+- `confidence_gate_report.md`
+
+The original benchmark, source images, labels and model weights were
+not modified.
+
+## Limitations
+
+73.43% is a development-benchmark result. The normalization and selection
+policy were developed using this same cohort. It is not an independently
+validated estimate of production accuracy.
+
+Run 03 is the best experimental recognition checkpoint as of
+December 18, 2026. Production integration remains subject to independent
+validation.
