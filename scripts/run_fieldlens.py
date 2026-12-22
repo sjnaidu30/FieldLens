@@ -1,481 +1,483 @@
-from pathlib import Path
+
+from __future__ import annotations
+
 import argparse
+import json
 import sys
+from pathlib import Path
+
 import cv2
-import numpy as np
 from ultralytics import YOLO
+
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.fieldlens.recognition.classifier import (
-    DIGIT_MAP,
-    SEGMENTS,
-    classify_digit,
-)
-from src.fieldlens.recognition.segmentation import (
-    segment_digits as segment_digit_candidates,
-)
+from src.fieldlens.recognition.parseq import ParseqRecognizer
 
-# ==================================================
-# CONFIGURATION
-# ==================================================
+
 MODEL_PATH = ROOT / "models" / "fieldlens" / "best.pt"
+
 OUTPUT_DIR = ROOT / "results" / "detections"
 CROP_DIR = ROOT / "results" / "crops"
-PROCESSED_DIR = ROOT / "results" / "preprocessed"
-SEGMENTED_DIR = ROOT / "results" / "segmented_digits"
+RECOGNITION_DIR = ROOT / "results" / "recognition"
+
 CLASS_NAMES = {
-   0: "multimeter",
-   1: "display",
+    0: "multimeter",
+    1: "display",
 }
-# ==================================================
-# STAGE 1: DISPLAY PREPROCESSING
-# ==================================================
-def preprocess_display(crop):
-   enlarged = cv2.resize(
-       crop,
-       None,
-       fx=3,
-       fy=3,
-       interpolation=cv2.INTER_CUBIC
-   )
-   gray = cv2.cvtColor(
-       enlarged,
-       cv2.COLOR_BGR2GRAY
-   )
-   clahe = cv2.createCLAHE(
-       clipLimit=2.0,
-       tileGridSize=(8, 8)
-   )
-   enhanced = clahe.apply(gray)
-   denoised = cv2.bilateralFilter(
-       enhanced,
-       d=7,
-       sigmaColor=50,
-       sigmaSpace=50
-   )
-   height, width = denoised.shape
-   x1 = int(width * 0.23)
-   x2 = int(width * 0.98)
-   y1 = int(height * 0.10)
-   y2 = int(height * 0.99)
-   digit_roi = denoised[y1:y2, x1:x2]
-   _, digit_otsu = cv2.threshold(
-       digit_roi,
-       0,
-       255,
-       cv2.THRESH_BINARY + cv2.THRESH_OTSU
-   )
-   return digit_roi, digit_otsu
 
-# ==================================================
-# STAGE 2: DIGIT SEGMENTATION
-# ==================================================
-def segment_digits(binary_image):
-   return segment_digit_candidates(binary_image)
-
-# ==================================================
-# STAGE 3: SEVEN-SEGMENT DECODING
-# ==================================================
-def decode_digit(image, threshold=0.25):
-   digit, scores = classify_digit(image, threshold)
-   print("Segment occupancy:")
-   active_segments = [
-       name
-       for name, score in scores.items()
-       if score >= (0.40 if name == "g" else threshold)
-   ]
-   pattern = frozenset(active_segments)
-   for name, score in scores.items():
-       status = (
-           "ON"
-           if name in active_segments
-           else "OFF"
-       )
-       print(
-           f"  {name}: {score:.3f} | {status}"
-       )
-   print("Active segments:", active_segments)
-   print("Segment pattern:", "".join(sorted(pattern)))
-   print("Decoded digit:", digit)
-   return digit, scores
+DEFAULT_CONFIDENCE = 0.25
 
 
-def decode_digit_regions(
-   digits: list[np.ndarray],
-   digit_bounds: list[tuple[int, int]],
-) -> tuple[str, list[tuple[int, int]]]:
-   if len(digits) != len(digit_bounds):
-       raise ValueError("Each digit image must have one matching bound")
+# ============================================================
+# OUTPUT HELPERS
+# ============================================================
 
-   decoded = []
-   recognized_bounds = []
-   for digit_index, (digit_image, bounds) in enumerate(
-      zip(digits, digit_bounds),
-      start=1,
-   ):
-      print(f"\n[FieldLens] Digit {digit_index}")
-      digit, _ = decode_digit(digit_image)
-      if digit == "?":
-         digit_height, digit_width = digit_image.shape
-         if digit_width / digit_height < 0.35:
-            print(
-               "[FieldLens] Rejected unknown "
-               "narrow segment fragment."
+def save_image(path: Path, image):
+    path.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    success = cv2.imwrite(
+        str(path),
+        image,
+    )
+
+    if not success:
+        raise RuntimeError(
+            f"Could not save image: {path}"
+        )
+
+
+def save_report(image_stem: str, report: dict):
+    RECOGNITION_DIR.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    output_path = (
+        RECOGNITION_DIR / f"{image_stem}_report.json"
+    )
+
+    with output_path.open(
+        "w",
+        encoding="utf-8",
+    ) as stream:
+        json.dump(
+            report,
+            stream,
+            indent=4,
+            ensure_ascii=False,
+        )
+
+    return output_path
+
+
+# ============================================================
+# MAIN PIPELINE
+# ============================================================
+
+def main() -> int:
+
+    parser = argparse.ArgumentParser(
+        description=(
+            "FieldLens multimeter detection and "
+            "PARSeq display recognition pipeline."
+        )
+    )
+
+    parser.add_argument(
+        "image",
+        help="Input photograph",
+    )
+
+    parser.add_argument(
+        "--conf",
+        type=float,
+        default=DEFAULT_CONFIDENCE,
+        help="YOLO detection confidence threshold",
+    )
+
+    args = parser.parse_args()
+
+    # --------------------------------------------------------
+    # 1. VALIDATE INPUTS
+    # --------------------------------------------------------
+
+    if not 0.0 <= args.conf <= 1.0:
+        parser.error("--conf must be between 0 and 1.")
+
+    image_path = Path(args.image)
+
+    if not image_path.is_absolute():
+        image_path = ROOT / image_path
+
+    image_path = image_path.resolve()
+
+    print("\n========== FIELDLENS ==========")
+    print(f"[FieldLens] Input: {image_path}")
+
+    if not MODEL_PATH.is_file():
+        raise FileNotFoundError(
+            f"YOLO checkpoint not found: {MODEL_PATH}"
+        )
+
+    if not image_path.is_file():
+        raise FileNotFoundError(
+            f"Input image not found: {image_path}"
+        )
+
+    image = cv2.imread(str(image_path))
+
+    if image is None:
+        raise ValueError(
+            f"Could not decode input image: {image_path}"
+        )
+
+    for folder in (
+        OUTPUT_DIR,
+        CROP_DIR,
+        RECOGNITION_DIR,
+    ):
+        folder.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+    # --------------------------------------------------------
+    # 2. LOAD YOLO AND DETECT OBJECTS
+    # --------------------------------------------------------
+
+    print("\n[FieldLens] Loading YOLO detector...")
+
+    detector = YOLO(str(MODEL_PATH))
+
+    print("[FieldLens] Running object detection...")
+
+    results = detector.predict(
+        source=image,
+        conf=args.conf,
+        verbose=False,
+    )
+
+    result = results[0]
+
+    annotated = result.plot()
+
+    detections = []
+    display_candidates = []
+
+    if result.boxes is not None:
+
+        for index, box in enumerate(result.boxes):
+
+            class_id = int(box.cls.item())
+            confidence = float(box.conf.item())
+
+            x1, y1, x2, y2 = map(
+                int,
+                box.xyxy[0].tolist(),
             )
-            continue
-      decoded.append(digit)
-      recognized_bounds.append(bounds)
 
-   return "".join(decoded), recognized_bounds
+            label = CLASS_NAMES.get(
+                class_id,
+                f"class_{class_id}",
+            )
 
-# ==================================================
-# STAGE 4: DECIMAL POINT DETECTION
-# ==================================================
-def detect_decimal_point(binary_image):
-   binary = (
-       binary_image < 128
-   ).astype(np.uint8)
-   count, labels, stats, centroids = (
-       cv2.connectedComponentsWithStats(
-           binary,
-           connectivity=8
-       )
-   )
-   candidates = []
-   for i in range(1, count):
-       x, y, w, h, area = stats[i]
-       if (
-           10 <= area <= 500
-           and 5 <= w <= 30
-           and 5 <= h <= 30
-       ):
-           candidates.append({
-               "component": int(i),
-               "x": int(x),
-               "y": int(y),
-               "width": int(w),
-               "height": int(h),
-               "area": int(area),
-               "center_x": float(centroids[i][0]),
-               "center_y": float(centroids[i][1])
-           })
-   return candidates
+            detections.append({
+                "class": label,
+                "confidence": confidence,
+                "bbox": [x1, y1, x2, y2],
+            })
 
-# ==================================================
-# STAGE 5: DECIMAL POINT ASSOCIATION
-# ==================================================
-def insert_decimal_point(
-   reading,
-   digit_bounds,
-   decimal_candidates,
-   roi_height,
-   roi_y_offset
+            print(
+                f"[FieldLens] {label}: "
+                f"{confidence:.3f} "
+                f"| bbox=({x1}, {y1}, {x2}, {y2})"
+            )
+
+            if class_id == 1:
+                display_candidates.append(
+                    (
+                        confidence,
+                        index,
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                    )
+                )
+
+    # --------------------------------------------------------
+    # 3. SAVE ANNOTATED DETECTION IMAGE
+    # --------------------------------------------------------
+
+    annotated_path = (
+        OUTPUT_DIR / f"{image_path.stem}_detected.jpg"
+    )
+
+    save_image(
+        annotated_path,
+        annotated,
+    )
+
+    # --------------------------------------------------------
+    # 4. INITIALIZE RECOGNITION REPORT
+    # --------------------------------------------------------
+
+    report = {
+        "input_image": image_path.name,
+        "detector_model": str(
+            MODEL_PATH.relative_to(ROOT)
+        ),
+        "recognizer": "PARSeq",
+        "confidence_threshold": args.conf,
+        "detections": detections,
+        "display_detected": False,
+        "display_confidence": None,
+        "display_bbox": None,
+        "crop_path": None,
+        "crop_width": None,
+        "crop_height": None,
+        "prediction": None,
+        "token_confidences": [],
+        "digit_count": 0,
+        "recognition_status": None,
+        "error": None,
+    }
+
+    # --------------------------------------------------------
+    # 5. SELECT HIGHEST-CONFIDENCE DISPLAY
+    # --------------------------------------------------------
+
+    if not display_candidates:
+
+        print("\n[FieldLens] No display detected.")
+
+        report["recognition_status"] = "NO_DISPLAY"
+
+        report_path = save_report(
+            image_path.stem,
+            report,
+        )
+
+        print_final_report(
+            report,
+            annotated_path,
+            report_path,
+        )
+
+        return 0
+
+    (
+        confidence,
+        detection_index,
+        x1,
+        y1,
+        x2,
+        y2,
+    ) = max(
+        display_candidates,
+        key=lambda item: item[0],
+    )
+
+    height, width = image.shape[:2]
+
+    x1 = max(0, x1)
+    y1 = max(0, y1)
+    x2 = min(width, x2)
+    y2 = min(height, y2)
+
+    report["display_detected"] = True
+    report["display_confidence"] = confidence
+    report["display_bbox"] = [x1, y1, x2, y2]
+
+    if x2 <= x1 or y2 <= y1:
+
+        print("[FieldLens] Invalid display bounding box.")
+
+        report["recognition_status"] = "INVALID_CROP"
+
+        report_path = save_report(
+            image_path.stem,
+            report,
+        )
+
+        print_final_report(
+            report,
+            annotated_path,
+            report_path,
+        )
+
+        return 0
+
+    # --------------------------------------------------------
+    # 6. EXTRACT ORIGINAL DISPLAY CROP
+    # --------------------------------------------------------
+
+    crop = image[y1:y2, x1:x2]
+
+    if crop.size == 0:
+
+        report["recognition_status"] = "INVALID_CROP"
+
+        report_path = save_report(
+            image_path.stem,
+            report,
+        )
+
+        print_final_report(
+            report,
+            annotated_path,
+            report_path,
+        )
+
+        return 0
+
+    crop_path = (
+        CROP_DIR / f"{image_path.stem}_display_{detection_index}.png"
+    )
+
+    save_image(
+        crop_path,
+        crop,
+    )
+
+    report["crop_path"] = str(
+        crop_path.relative_to(ROOT)
+    )
+
+    report["crop_width"] = int(crop.shape[1])
+    report["crop_height"] = int(crop.shape[0])
+
+    print(
+        f"\n[FieldLens] Display crop saved: {crop_path}"
+    )
+
+    # --------------------------------------------------------
+    # 7. LOAD PARSEQ AND RECOGNIZE DISPLAY
+    # --------------------------------------------------------
+
+    try:
+
+        print("[FieldLens] Loading PARSeq...")
+
+        recognizer = ParseqRecognizer()
+
+        print("[FieldLens] Recognizing display...")
+
+        prediction, token_confidences = recognizer.predict(crop)
+
+        report["prediction"] = prediction
+        report["token_confidences"] = token_confidences
+
+        report["digit_count"] = sum(
+            character.isdigit()
+            for character in prediction
+        )
+
+        if prediction == "":
+            report["recognition_status"] = "OCR_EMPTY"
+        else:
+            report["recognition_status"] = "OCR_RESULT"
+
+    except Exception as error:
+
+        report["recognition_status"] = "MODEL_OR_RECOGNITION_FAILURE"
+        report["error"] = (
+            f"{type(error).__name__}: {error}"
+        )
+
+        print(
+            f"\n[FieldLens] Recognition failed: {error}"
+        )
+
+    # --------------------------------------------------------
+    # 8. SAVE REPORT
+    # --------------------------------------------------------
+
+    report_path = save_report(
+        image_path.stem,
+        report,
+    )
+
+    print_final_report(
+        report,
+        annotated_path,
+        report_path,
+    )
+
+    if report["recognition_status"] in {
+        "MODEL_OR_RECOGNITION_FAILURE",
+        "OCR_EMPTY",
+    }:
+        return 1
+
+    return 0
+
+
+# ============================================================
+# FINAL REPORT
+# ============================================================
+
+def print_final_report(
+    report: dict,
+    annotated_path: Path,
+    report_path: Path,
 ):
-   for index, (x1, x2) in enumerate(digit_bounds):
-       digit_width = x2 - x1
-       lower_right_x = x1 + (0.70 * digit_width)
-       lower_right_y = (
-           roi_y_offset + (0.60 * roi_height)
-       )
-       for candidate in decimal_candidates:
-           cx = candidate["center_x"]
-           cy = candidate["center_y"]
-           if (
-               lower_right_x <= cx <= x2
-               and cy >= lower_right_y
-           ):
-               print(
-                   f"[FieldLens] Decimal associated "
-                   f"with digit {index + 1} "
-                   f"(component {candidate['component']})."
-               )
-               return (
-                   reading[:index + 1]
-                   + "."
-                   + reading[index + 1:]
-               )
-   print(
-       "[FieldLens] No valid decimal association."
-   )
-   return reading
 
-# ==================================================
-# STAGE 6: SAVE PIPELINE OUTPUTS
-# ==================================================
-def save_pipeline_outputs(
-   image_stem,
-   digit_roi,
-   digit_otsu,
-   digits,
-   roi
-):
-   processed_folder = PROCESSED_DIR / image_stem
-   segmented_folder = SEGMENTED_DIR / image_stem
-   processed_folder.mkdir(
-       parents=True,
-       exist_ok=True
-   )
-   segmented_folder.mkdir(
-       parents=True,
-       exist_ok=True
-   )
-   cv2.imwrite(
-       str(processed_folder / "07_digit_roi.jpg"),
-       digit_roi
-   )
-   cv2.imwrite(
-       str(processed_folder / "08_digit_otsu.jpg"),
-       digit_otsu
-   )
-   for index, digit_image in enumerate(
-       digits,
-       start=1
-   ):
-       output_path = (
-           segmented_folder / f"digit_{index}.jpg"
-       )
-       cv2.imwrite(
-           str(output_path),
-           digit_image
-       )
-   return segmented_folder
+    print("\n========== FIELDLENS REPORT ==========")
 
-# ==================================================
-# STAGE 7: MAIN PIPELINE
-# ==================================================
-def main():
-   parser = argparse.ArgumentParser(
-       description="Complete FieldLens recognition pipeline"
-   )
-   parser.add_argument(
-       "image",
-       help="Input photograph"
-   )
-   parser.add_argument(
-       "--conf",
-       type=float,
-       default=0.25
-   )
-   args = parser.parse_args()
-   image_path = Path(args.image)
-   if not image_path.is_absolute():
-       image_path = ROOT / image_path
-       print(f"[FieldLens] Processing image: {image_path.resolve()}")
-   if not MODEL_PATH.exists():
-       raise FileNotFoundError(
-           f"Model checkpoint not found: {MODEL_PATH}"
-       )
-   if not image_path.exists():
-       raise FileNotFoundError(
-           f"Input image not found: {image_path}"
-       )
-   for folder in (
-       OUTPUT_DIR,
-       CROP_DIR,
-       PROCESSED_DIR,
-       SEGMENTED_DIR
-   ):
-       folder.mkdir(
-           parents=True,
-           exist_ok=True
-       )
-   image = cv2.imread(str(image_path))
-   if image is None:
-       raise ValueError(
-           "Could not decode input image"
-       )
-   # 1. YOLO DETECTION
-   print("\n[FieldLens] Loading trained model...")
-   model = YOLO(str(MODEL_PATH))
-   print("[FieldLens] Running detection...")
-   results = model.predict(
-       source=image,
-       conf=args.conf,
-       verbose=False
-   )
-   result = results[0]
-   annotated = result.plot()
-   detections = []
-   display_candidates = []
-   if result.boxes is not None:
-       for index, box in enumerate(result.boxes):
-           class_id = int(box.cls.item())
-           confidence = float(box.conf.item())
-           x1, y1, x2, y2 = map(
-               int,
-               box.xyxy[0].tolist()
-           )
-           label = CLASS_NAMES.get(
-               class_id,
-               f"class_{class_id}"
-           )
-           detections.append({
-               "class": label,
-               "confidence": confidence,
-               "bbox": [x1, y1, x2, y2]
-           })
-           print(
-               f"{label}: {confidence:.3f} "
-               f"| bbox=({x1}, {y1}, {x2}, {y2})"
-           )
-           if label == "display":
-               display_candidates.append(
-                   (confidence, index, x1, y1, x2, y2)
-               )
-   annotated_path = (
-       OUTPUT_DIR / f"{image_path.stem}_detected.jpg"
-   )
-   cv2.imwrite(
-       str(annotated_path),
-       annotated
-   )
-   # 2. SELECT DISPLAY AND CROP
-   reading = None
-   recognition_status = "FAILED"
-   decimal_candidates = []
-   if display_candidates:
-       confidence, index, x1, y1, x2, y2 = max(
-           display_candidates,
-           key=lambda item: item[0]
-       )
-       height, width = image.shape[:2]
-       x1 = max(0, x1)
-       y1 = max(0, y1)
-       x2 = min(width, x2)
-       y2 = min(height, y2)
-       if x2 > x1 and y2 > y1:
-           crop = image[y1:y2, x1:x2]
-           crop_path = (
-               CROP_DIR /
-               f"{image_path.stem}_display_{index}.jpg"
-           )
-           cv2.imwrite(
-               str(crop_path),
-               crop
-           )
-           print(
-               "\n[FieldLens] Display crop saved."
-           )
-           # 3. PREPROCESSING
-           print(
-               "[FieldLens] Preprocessing display..."
-           )
-           digit_roi, digit_otsu = preprocess_display(
-               crop
-           )
-           # 4. DECIMAL DETECTION
-           print(
-               "[FieldLens] Detecting decimal points..."
-           )
-           decimal_candidates = detect_decimal_point(
-               digit_otsu
-           )
-           for candidate in decimal_candidates:
-               print(
-                   f"Decimal candidate "
-                   f"(component {candidate['component']}): "
-                   f"x={candidate['x']}, "
-                   f"y={candidate['y']}, "
-                   f"w={candidate['width']}, "
-                   f"h={candidate['height']}, "
-                   f"area={candidate['area']}"
-               )
-           print(
-               f"[FieldLens] Decimal candidates: "
-               f"{len(decimal_candidates)}"
-           )
-           # 5. DIGIT SEGMENTATION
-           print(
-               "[FieldLens] Segmenting digits..."
-           )
-           (
-               digits,
-               roi,
-               digit_bounds,
-               roi_y_offset
-           ) = segment_digits(digit_otsu)
-           print(
-               f"[FieldLens] Detected "
-               f"{len(digits)} digit regions."
-           )
-           save_pipeline_outputs(
-               image_path.stem,
-               digit_roi,
-               digit_otsu,
-               digits,
-               roi
-           )
-           # 6. DIGIT DECODING
-           print(
-               "[FieldLens] Decoding digits..."
-           )
-           if digits:
-               decoded_reading, recognized_bounds = decode_digit_regions(
-                   digits,
-                   digit_bounds,
-               )
-               if decoded_reading:
-                   reading = decoded_reading
-                   if "?" not in reading:
-                       reading = insert_decimal_point(
-                           reading,
-                           recognized_bounds,
-                           decimal_candidates,
-                           roi.shape[0],
-                           roi_y_offset
-                       )
-                       recognition_status = "SUCCESS"
-                   else:
-                       recognition_status = "PARTIAL"
-   else:
-       print(
-           "\n[FieldLens] No display detected."
-       )
-   # 7. FINAL REPORT
-   print(
-       "\n========== FIELDLENS REPORT =========="
-   )
-   print(
-       f"Input image: {image_path.name}"
-   )
-   print(
-       f"Total detections: {len(detections)}"
-   )
-   print(
-       f"Display detected: "
-       f"{'Yes' if display_candidates else 'No'}"
-   )
-   if reading is not None:
-       print(
-           f"Recognized reading: {reading}"
-       )
-       print(
-           f"Digit count: "
-           f"{sum(char.isdigit() for char in reading)}"
-       )
-   else:
-       print(
-           "Recognized reading: Unavailable"
-       )
-   print(
-       f"Decimal candidates: {len(decimal_candidates)}"
-   )
-   print(
-       f"Recognition status: {recognition_status}"
-   )
-   print(
-       f"Annotated image: {annotated_path}"
-   )
-   print(
-       "======================================"
-   )
-   if recognition_status != "SUCCESS":
-       print(
-           "[FieldLens] Review intermediate images "
-           "before trusting the result."
-       )
+    print(
+        f"Input image: {report['input_image']}"
+    )
+
+    print(
+        f"Total detections: {len(report['detections'])}"
+    )
+
+    print(
+        f"Display detected: "
+        f"{'Yes' if report['display_detected'] else 'No'}"
+    )
+
+    if report["display_detected"]:
+        print(
+            f"Display confidence: "
+            f"{report['display_confidence']:.3f}"
+        )
+
+    if report["prediction"] is not None:
+
+        print(
+            f"Recognized reading: {report['prediction']!r}"
+        )
+
+        print(
+            f"Digit count: {report['digit_count']}"
+        )
+
+    else:
+        print("Recognized reading: Unavailable")
+
+    print(
+        f"Recognition status: {report['recognition_status']}"
+    )
+
+    if report["error"]:
+        print(f"Error: {report['error']}")
+
+    print(f"Annotated image: {annotated_path}")
+    print(f"Recognition report: {report_path}")
+
+    print("======================================\n")
+
 
 if __name__ == "__main__":
-   main()
+    sys.exit(main())
