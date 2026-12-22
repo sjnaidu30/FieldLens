@@ -105,3 +105,98 @@ validated estimate of production accuracy.
 Run 03 is the best experimental recognition checkpoint as of
 December 18, 2026. Production integration remains subject to independent
 validation.
+
+# PARSeq Fine-Tuned Regression Evaluation — December 22, 2026
+
+## Evaluation setup
+
+A 40-image recognizer-only regression cohort was evaluated using three
+checkpoints:
+- Original pretrained PARSeq.
+- Fine-tuned BEST checkpoint (epoch 1, step 196).
+- Fine-tuned SWA checkpoint (`last.ckpt`).
+
+The evaluation compared raw decoding with numeric-constrained decoding
+for the fine-tuned checkpoints. The numeric output alphabet was restricted
+to digits 0–9, the decimal point, and EOS.
+
+### Crop provenance
+
+The evaluation used a mixed crop-source strategy:
+- 35 images used the existing YOLO display bounding boxes.
+- 5 images from the `100089` family used manually reviewed display boxes.
+
+The five manual corrections were stored separately in:
+`results/100089_manual_bbox_corrections.csv`
+
+The CSV stores bounding boxes as pixel coordinates in the original images.
+These corrections are applied only by the regression evaluator; they are
+not converted into or written back as YOLO training labels.
+
+Original YOLO annotation files and training data were not modified.
+The evaluator records `crop_source`, crop width, and crop height for
+each image.
+
+## Results
+
+| Configuration | Exact matches | Exact accuracy | CER | Format validity |
+|---|---:|---:|---:|---:|
+| Pretrained raw | 33/40 | 82.50% | 7.38% | 92.50% |
+| BEST raw | 35/40 | 87.50% | 4.92% | 97.50% |
+| BEST constrained | 35/40 | 87.50% | 4.92% | 100.00% |
+| SWA raw | 38/40 | 95.00% | 1.64% | 97.50% |
+| SWA constrained | 39/40 | 97.50% | 0.82% | 100.00% |
+
+SWA constrained decoding achieved:
+- 39/40 exact readings.
+- 0.82% character error rate.
+- 40/40 format-valid predictions.
+- 2/2 exact decimal readings.
+- 37/38 exact integer readings.
+
+## Error analysis
+
+The only remaining SWA-constrained mismatch was:
+
+| Image | Ground truth | Prediction |
+|---|---:|---:|
+| `03_07_2026_05_17_32_PM (1).jpg` | 004 | 009 |
+
+All evaluated fine-tuned configurations predicted `009` for this image.
+Numeric constraints did not correct the visual recognition error.
+
+All five manually corrected `100089` images were recognized exactly
+as `000` by the pretrained raw, BEST constrained, and SWA raw/constrained
+configurations.
+
+## Reproducibility
+
+Evaluator:
+`scripts/experimental_ocr/evaluate_parseq_gt_regression.py`
+
+Manual correction record:
+`results/100089_manual_bbox_corrections.csv`
+
+Results:
+`results/parseq_gt_regression_2026-12-22_run03/`
+
+Output files:
+- `predictions.csv`
+- `summary.json`
+
+The evaluation used the existing BEST and SWA checkpoints without
+retraining or modifying model weights.
+
+## Limitations
+
+The 40-image cohort has been used in previous OCR experiments and is
+not an untouched independent test set.
+
+This is a recognizer-only evaluation on supplied display crops, not
+an end-to-end measurement of YOLO detection plus OCR accuracy.
+Because five images use manually corrected boxes, the result must
+not be presented as fully automatic pipeline accuracy.
+
+The 97.50% result is a regression-cohort result under the documented
+mixed crop-source setup. Independent validation is still required
+before claiming production accuracy.
